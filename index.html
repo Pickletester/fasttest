@@ -1,0 +1,586 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8" />
+  <title>Court Display — 10 (NY Time, Tight Sync, Court 10 Only)</title>
+  <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate" />
+  <meta http-equiv="Pragma" content="no-cache" />
+  <meta http-equiv="Expires" content="0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+
+  <style>
+    html, body { margin:0; padding:0; width:100vw; height:100vh; overflow:hidden; background:transparent; font-family: Arial, Helvetica, sans-serif; }
+    :root { --bar-height: 72px; }
+
+    /* Bottom bar (72px) */
+    .graphic-bar{
+      position:fixed; left:0; right:0; bottom:0; height:var(--bar-height);
+      background: linear-gradient(90deg,#14203a,#22335d 70%);
+      display:grid;
+      grid-template-columns: 1.3fr 2.2fr 1.1fr 2.1fr 1.3fr;
+      gap:4px; padding:4px 6px; box-sizing:border-box; z-index:1000;
+    }
+
+    .section{
+      position:relative;
+      display:flex; flex-direction:column;
+      justify-content:center;
+      align-items:center;
+      overflow:hidden; border-radius:6px; isolation:isolate;
+    }
+
+    .section .compat-bg{
+      position:absolute; left:3px; right:3px; top:3px; bottom:3px;
+      background:#000; opacity:0.78; border-radius:6px; z-index:0; pointer-events:none;
+    }
+
+    /* No dark box behind court number */
+    #court-number .compat-bg { display:none !important; }
+
+    .label{ font-weight:700; text-transform:uppercase; font-size:10px; letter-spacing:0.08em; z-index:2; margin-bottom:1px; }
+    #current-event .label{ color:#6cff6c; }
+    #next-event    .label{ color:#ffe56b; }
+    #countdown     .label{ color:#d4e5fd; }
+    #current-time  .label{ color:#d4e5fd; }
+
+    .meta{ font-size:10px; color:#d8d8d8; opacity:.9; line-height:1.05; }
+    .value{ font-weight:800; z-index:2; text-align:center; line-height:1.05; color:#fff; padding:0 4px; }
+
+    /* Allow long titles to spill downward (bottomless) */
+    #current-event .value,
+    #next-event .value{
+      font-size:14px;
+      max-height:none !important;
+      overflow:visible !important;
+      white-space:normal;
+      overflow-wrap:anywhere;
+      word-break:break-word;
+      padding:0 6px 3px;
+      align-self:center;
+    }
+
+    #countdown .value{ font-size:20px; }
+    #current-time .value{ font-size:16px; }
+
+    #court-number{ display:flex; align-items:center; justify-content:center; }
+    #court-number .value{
+      font-size:58px; font-weight:900; padding:2px 12px; letter-spacing:0.02em;
+      border:2px solid #ffffff; border-radius:8px;
+      text-shadow:0 1px 2px rgba(0,0,0,0.4);
+      background:linear-gradient(180deg, rgba(255,255,255,0.10), rgba(255,255,255,0.03));
+      color:#fff; line-height:1;
+    }
+
+    /* Countdown pulse layers */
+    #countdown .cdFill, #countdown .cdBorder{
+      position:absolute; left:2px; right:2px; top:2px; bottom:2px;
+      border-radius:6px; pointer-events:none; z-index:1; display:none;
+    }
+    #countdown.under-minute .cdFill{ background:#ff0000; opacity:.40; display:block; animation:pulseFillSimple .70s ease-in-out infinite; }
+    #countdown.under-minute .cdBorder{ border:4px solid #ff0000; display:block; animation:pulseBorderSimple .70s ease-in-out infinite; }
+    @keyframes pulseFillSimple{ 0%{opacity:.40} 50%{opacity:.95} 100%{opacity:.40} }
+    @keyframes pulseBorderSimple{ 0%{opacity:1} 50%{opacity:.55} 100%{opacity:1} }
+    #globalPulse{ position:fixed; left:0; top:0; right:0; bottom:0; background:#ff0000; opacity:0; pointer-events:none; display:none; z-index:99999; }
+    body.global-under-minute #globalPulse{ display:block; animation:globalPulse .70s ease-in-out infinite; }
+    @keyframes globalPulse{ 0%{opacity:.15} 50%{opacity:.60} 100%{opacity:.15} }
+    @keyframes cdColorPulse{ 0%{color:#ff0000} 50%{color:#ffffff} 100%{color:#ff0000} }
+    body.global-under-minute #countdown #cd-val{ animation:cdColorPulse .70s ease-in-out infinite; }
+    body.global-under-minute #globalPulse,
+    body.global-under-minute #countdown .cdFill,
+    body.global-under-minute #countdown .cdBorder,
+    body.global-under-minute #countdown #cd-val{
+      animation-delay: var(--pulse-phase, 0ms);
+    }
+
+    /* Crash banner (helps diagnose "nothing loading") */
+    #err{
+      position:fixed; left:0; top:0; right:0;
+      background:#b00000; color:#fff; font-weight:700;
+      padding:6px 10px; font-size:12px; display:none; z-index:100000;
+      box-shadow:0 2px 6px rgba(0,0,0,.35);
+    }
+  </style>
+</head>
+<body>
+  <div id="err"></div>
+
+  <div class="graphic-bar" id="bar">
+    <div id="court-number" class="section">
+      <div class="value" id="court-val">10</div>
+    </div>
+
+    <div id="current-event" class="section">
+      <div class="compat-bg"></div>
+      <div class="label" id="cur-label">In Progress</div>
+      <div class="value" id="cur-val">Loading...</div>
+    </div>
+
+    <div id="countdown" class="section">
+      <div class="compat-bg"></div>
+      <div class="label" id="cd-label">Time Left</div>
+      <div class="value" id="cd-val">--</div>
+      <div class="cdFill"></div>
+      <div class="cdBorder"></div>
+    </div>
+
+    <div id="next-event" class="section">
+      <div class="compat-bg"></div>
+      <div class="label">Upcoming</div>
+      <div class="value" id="next-val">Loading next...</div>
+    </div>
+
+    <div id="current-time" class="section">
+      <div class="compat-bg"></div>
+      <div class="label">Current Time</div>
+      <div class="value" id="clock">--:--</div>
+    </div>
+  </div>
+
+  <div id="globalPulse"></div>
+
+  <script>
+    /* ===== vital: show JS errors instead of blank screen ===== */
+    (function(){
+      const el = document.getElementById('err');
+      window.addEventListener('error', e => {
+        el.textContent = 'Script error: ' + (e.message || e.error || '');
+        el.style.display = 'block';
+      });
+      window.addEventListener('unhandledrejection', e => {
+        el.textContent = 'Promise error: ' + (e.reason && e.reason.message ? e.reason.message : String(e.reason));
+        el.style.display = 'block';
+      });
+    })();
+
+    /* ===== Tight NTP-like sync across players ===== */
+    let DRIFT_MS = 0;
+    const SYNC_URL = 'https://worldtimeapi.org/api/timezone/Etc/UTC';
+    const RESYNC_MS = 10000;           // every 10s
+    const INIT_SAMPLES = 6;            // slightly lower to avoid long boot delay
+    const PERIODIC_SAMPLES = 3;
+    const PHASE_MS = 700;
+
+    function parseHttpDate(dateStr){ const t=Date.parse(dateStr); return isNaN(t)? null : t; }
+    function nowSyncMs(){ return Date.now() + DRIFT_MS; }
+    function setPulsePhase(){ const phase = nowSyncMs()%PHASE_MS; document.documentElement.style.setProperty('--pulse-phase', `-${phase}ms`); }
+
+    function saveDrift(){ try{ localStorage.setItem('drift_ms', String(DRIFT_MS)); }catch(_){} }
+    function loadDrift(){ try{ const v=localStorage.getItem('drift_ms'); if(v!=null) DRIFT_MS=parseFloat(v)||0; }catch(_){} }
+
+    async function sampleWorldTime(){
+      const t0 = Date.now();
+      const resp = await fetch(SYNC_URL, { cache: 'no-store' });
+      const t2 = Date.now();
+      let serverMs = null;
+      try{
+        const data = await resp.clone().json();
+        if (typeof data.unixtime === 'number') serverMs = data.unixtime * 1000;
+      }catch(_){}
+      if (serverMs == null){
+        const hdr = resp.headers.get('Date');
+        const hdrMs = hdr ? parseHttpDate(hdr) : null;
+        if (hdrMs != null) serverMs = hdrMs;
+      }
+      if (serverMs == null) throw new Error('No server time');
+      const mid = (t0 + t2) / 2;
+      return { offset: serverMs - mid, rtt: t2 - t0 };
+    }
+
+    async function bestOffset(samples){
+      const arr = [];
+      for (let i=0; i<samples; i++){
+        try{
+          const s = await sampleWorldTime();
+          arr.push(s);
+        }catch(_){/* ignore */}
+      }
+      if (!arr.length) throw new Error('No samples');
+      arr.sort((a,b)=> a.rtt - b.rtt);
+      const bestHalf = arr.slice(0, Math.max(1, Math.ceil(arr.length/2)));
+      const offsets = bestHalf.map(x=>x.offset).sort((a,b)=>a-b);
+      const median = offsets[Math.floor(offsets.length/2)];
+      return median;
+    }
+
+    async function hardSync(){
+      try{
+        const off = await bestOffset(INIT_SAMPLES);
+        DRIFT_MS = off;
+        saveDrift();
+        setPulsePhase();
+      }catch(err){
+        console.warn('hardSync failed', err);
+      }
+    }
+
+    async function periodicSync(){
+      try{
+        const off = await bestOffset(PERIODIC_SAMPLES);
+        DRIFT_MS = off;                // adopt immediately (no smoothing)
+        saveDrift();
+        setPulsePhase();
+      }catch(err){
+        console.warn('periodicSync failed', err);
+      }
+    }
+
+    document.addEventListener('DOMContentLoaded', async () => {
+      loadDrift();
+      setPulsePhase();
+      hardSync();
+      setInterval(periodicSync, RESYNC_MS);
+    });
+
+    /* ===== Under-minute fallback (ensures pulse toggles) ===== */
+    (function(){
+      function isUnderMinuteText(t){
+        if(!t) return false;
+        t = String(t).trim().toLowerCase();
+        if (t === 'time expired' || t === '--' || t.indexOf('no event') !== -1) return false;
+        const m = t.match(/^(\d{1,3})\s*s\b/);
+        return m ? (parseInt(m[1],10) < 60) : false;
+      }
+      function applyState(){
+        const box = document.getElementById('countdown');
+        const val = document.getElementById('cd-val');
+        if (!box || !val) return;
+        const _um = isUnderMinuteText(val.textContent);
+        box.classList.toggle('under-minute', _um);
+        document.body.classList.toggle('global-under-minute', _um);
+        if (_um) setPulsePhase();
+      }
+      const target = document.getElementById('cd-val');
+      if (target){
+        const obs = new MutationObserver(applyState);
+        obs.observe(target, {characterData:true, childList:true, subtree:true});
+      }
+      setInterval(applyState, 500);
+      document.addEventListener('DOMContentLoaded', applyState);
+      window.addEventListener('load', applyState);
+    })();
+
+    /* ===== Court / API settings ===== */
+    let COURT_NO = 10; // ?court=7 to override
+    const AUTH_B64 = "Basic T3JnXzEyNjc0OjEyNjc0XzE4NWFmZGE3LTdiNGYtNGIwYS04YmEwLWE3OWVhYzc4ODExZA==";
+    const ORG_MEMBER_ID = "12674";
+    const TZ = "America/New_York";
+
+    (function(){
+      const params = new URLSearchParams(location.search);
+      const q = parseInt(params.get('court'), 10);
+      if (!isNaN(q) && q > 0) {
+        COURT_NO = q;
+        const cv = document.getElementById('court-val');
+        if (cv) cv.textContent = String(COURT_NO);
+      }
+    })();
+
+    /* Helpers */
+    function parseTimeAny(t, baseDateLocal=null){
+      if(t==null || t==="") return null;
+      if(t instanceof Date) return isNaN(t.getTime())? null : t;
+      if(typeof t==="number"){ return new Date(t>1e12 ? t : t*1000); }
+      if(typeof t==="string"){
+        const s=t.trim();
+        const m=s.match(/^\/Date\((\d+)\)\/$/i); if(m) return new Date(parseInt(m[1],10));
+        if(/^\d{1,2}:\d{2}(\s*[AP]M)?$/i.test(s)){
+          const base=baseDateLocal || new Date();
+          const [hhmm,ampmRaw]=s.split(/\s+/); let [hh,mm]=hhmm.split(':').map(x=>parseInt(x,10));
+          const ampm=ampmRaw? ampmRaw.toUpperCase():null;
+          if(ampm){ if(ampm==='PM'&&hh<12) hh+=12; if(ampm==='AM'&&hh===12) hh=0; }
+          return new Date(base.getFullYear(), base.getMonth(), base.getDate(), hh, mm, 0, 0);
+        }
+        const d=new Date(s); if(!isNaN(d.getTime())) return d;
+      }
+      return null;
+    }
+
+    function pickArray(container){
+      if(!container) return [];
+      if(Array.isArray(container)) return container;
+      if(typeof container==='object'){
+        const keys=['Data','data','Results','Items','Reservations','ReservationList'];
+        for(const k of keys){ if(Array.isArray(container[k])) return container[k]; }
+        if(container.Data && typeof container.Data==='object'){
+          for(const k of keys){ if(Array.isArray(container.Data[k])) return container.Data[k]; }
+        }
+      }
+      return [];
+    }
+
+    /* Robust court-number extraction */
+    function collectNumbersFromString(str){
+      const s = String(str||'').toLowerCase();
+      const set = new Set();
+      let m;
+      const rangeRe=/(\d{1,2})\s*[-–]\s*(\d{1,2})/g; while((m=rangeRe.exec(s))!==null){ const a=+m[1], b=+m[2]; for(let i=Math.min(a,b); i<=Math.max(a,b); i++) set.add(i); }
+      const listRe=/(?:^|[^\d])(\d{1,2})(?=\s*[,&]|$)/g; while((m=listRe.exec(s))!==null){ set.add(+m[1]); }
+      const labeledRe=/(?:court|crt|ct|resource|rm)\s*#?-?\s*(\d{1,2})/g; while((m=labeledRe.exec(s))!==null){ set.add(+m[1]); }
+      return set;
+    }
+    function extractCourtNumbersDeep(value, depth=0){
+      const out = new Set();
+      if (value == null || depth > 5) return [];
+      if (typeof value === 'number' && Number.isFinite(value)) return [value];
+      if (typeof value === 'string'){
+        collectNumbersFromString(value).forEach(n=>out.add(n));
+        value.split(/[;,]/).forEach(tok=>{
+          const n = parseInt(tok.trim(),10);
+          if(Number.isFinite(n)) out.add(n);
+        });
+        return Array.from(out);
+      }
+      if (Array.isArray(value)){
+        value.forEach(v => extractCourtNumbersDeep(v, depth+1).forEach(n=>out.add(n)));
+        return Array.from(out);
+      }
+      if (typeof value === 'object'){
+        const preferred = ['Courts','Court','CourtName','CourtNumber','CourtIds','CourtId','CourtNumbers','CourtsText','CourtNames','CourtNamesCsv','Resources','Resource','ResourceName','ResourceIds'];
+        preferred.forEach(k => { if (k in value) extractCourtNumbersDeep(value[k], depth+1).forEach(n=>out.add(n)); });
+        Object.keys(value).forEach(k=>{
+          if (/court|resource/i.test(k)) {
+            extractCourtNumbersDeep(value[k], depth+1).forEach(n=>out.add(n));
+          }
+        });
+        return Array.from(out);
+      }
+      return [];
+    }
+    function matchesCourtAny(record, n){
+      if(!record) return true;
+      if (Number(record.CourtNumber) === n) return true;
+      const nums = extractCourtNumbersDeep(record);
+      return nums.includes(n);
+    }
+    function matchesCourtStrict(record, n){
+      const nums = extractCourtNumbersDeep(record);
+      return nums.includes(n);
+    }
+
+    function resolveNameFromReservation(x){
+      const players=Array.isArray(x.Players)?x.Players:[];
+      const pn=players.map(p=>{
+        const fn=(p.FirstName||'').trim(), ln=(p.LastName||'').trim();
+        return fn&&ln ? `${fn} ${(ln[0]||'')}.` : (fn + (ln ? (' ' + ln) : '')).trim();
+      }).filter(Boolean);
+      if(pn.length) return pn.join(', ');
+      const fields=['MemberDisplayName','OrganizerName','Organizer','MemberName','MemberFullName','OwnerName','BookedByName','BookerName','CreatedByName','ReservationOwnerName','PrimaryMemberName','CreatedBy','DisplayName','ReservationName','Title','Description','Notes','PlayersText','CreatedByDisplayName'];
+      for(const k of fields){ if(x[k] && String(x[k]).trim()) return String(x[k]).trim(); }
+      if(x.ReservationTypeName && x.ReservationTypeName.trim()) return x.ReservationTypeName.trim();
+      return 'Reserved';
+    }
+
+    const FIT_MAP = {
+      'cur-val':   {max:16, min:9},
+      'next-val':  {max:16, min:9},
+      'cd-val':    {max:22, min:12},
+      'clock':     {max:18, min:10},
+      'court-val': {max:62, min:28}
+    };
+    function fitToBox(el, maxPx, minPx){
+      if(!el) return;
+      let size=maxPx; el.style.fontSize=size+'px';
+      const section=el.closest('.section');
+      const label=section? section.querySelector('.label') : null;
+      const availH=(section? section.clientHeight : el.clientHeight) - (label? label.clientHeight : 0) - 6;
+      let guard=60;
+      while(guard-- > 0 && size>minPx && (el.scrollWidth > (section.clientWidth-12) || el.scrollHeight > availH)){
+        size -= 1; el.style.fontSize=size+'px';
+      }
+    }
+    function fitAll(){
+      Object.keys(FIT_MAP).forEach(id=>{
+        const el=document.getElementById(id);
+        if(el){ const conf=FIT_MAP[id]; fitToBox(el, conf.max, conf.min); }
+      });
+    }
+    window.addEventListener('resize', ()=>{ setTimeout(fitAll, 30); });
+
+    function toNYTimeString(date){ return date.toLocaleTimeString('en-US',{hour:'2-digit',minute:'2-digit',hour12:true,timeZone:TZ}); }
+    function dayStringInTZ(ms, tz){ const f=new Intl.DateTimeFormat('en-CA',{timeZone:tz,year:'numeric',month:'2-digit',day:'2-digit'}); return f.format(new Date(ms)); }
+
+    let countdownTimeout=null, nextEventTime=null;
+    function startCountdown(target){
+      clearTimeout(countdownTimeout);
+      function tick(){
+        const nowMs=nowSyncMs();
+        const diff=target - nowMs;
+        const el=document.getElementById('cd-val');
+
+        if(diff>0){
+          const totalMin=Math.floor(diff/60000);
+          if(diff<=60000){
+            const s=Math.floor((diff%60000)/1000);
+            el.textContent=s+'s';
+          }else if(totalMin>=60){
+            const h=Math.floor(totalMin/60); const rem=totalMin%60;
+            el.textContent=h+'h '+rem+'m';
+          }else{
+            el.textContent=totalMin+'m';
+          }
+
+          if(diff<=60000){
+            const box=document.getElementById('countdown');
+            if(box) box.classList.add('under-minute');
+            document.body.classList.add('global-under-minute');
+            setPulsePhase();
+          }else{
+            el.style.color='#fff';
+            const box=document.getElementById('countdown'); if(box) box.classList.remove('under-minute');
+            document.body.classList.remove('global-under-minute');
+          }
+
+          fitToBox(el, FIT_MAP['cd-val'].max, FIT_MAP['cd-val'].min);
+          const ms=1000 - (nowSyncMs()%1000);
+          countdownTimeout=setTimeout(tick, ms>250? ms : 250);
+        }else{
+          el.textContent='Time Expired'; el.style.color='#ff4d4d';
+          const box=document.getElementById('countdown'); if(box) box.classList.remove('under-minute');
+          document.body.classList.remove('global-under-minute');
+          fitToBox(el, FIT_MAP['cd-val'].max, FIT_MAP['cd-val'].min);
+          clearTimeout(countdownTimeout);
+          setTimeout(()=>{ if(nextEventTime) startCountdown(nextEventTime); else { el.textContent='No Event'; el.style.color='#fff'; fitToBox(el, FIT_MAP['cd-val'].max, FIT_MAP['cd-val'].min);} }, 300000);
+        }
+      }
+      tick();
+    }
+
+    function tickClock(){
+      const now=new Date(nowSyncMs());
+      const el=document.getElementById('clock');
+      el.textContent=now.toLocaleTimeString('en-US',{hour:'2-digit',minute:'2-digit',hour12:true,timeZone:TZ});
+      fitToBox(el, FIT_MAP['clock'].max, FIT_MAP['clock'].min);
+      const delay=1000 - (nowSyncMs()%1000);
+      setTimeout(tickClock, Math.max(250, delay));
+    }
+
+    async function fetchJSON(url){
+      const r=await fetch(url,{headers:{Authorization:AUTH_B64}});
+      // Optional: use Date header from CR (if exposed) to refine drift
+      try{
+        const hdr = r.headers.get('Date');
+        const hdrMs = hdr ? parseHttpDate(hdr) : null;
+        if (hdrMs){
+          const mid = Date.now();
+          const off = hdrMs - mid;
+          DRIFT_MS = off;
+          saveDrift();
+        }
+      }catch(_){}
+      if(!r.ok) throw new Error(r.status+' '+r.statusText);
+      return r.json();
+    }
+
+    async function refresh(){
+      try{
+        nextEventTime=null;
+        const todayNY=dayStringInTZ(nowSyncMs(), TZ);
+        const evUrl=`https://api.courtreserve.com/api/v1/eventcalendar/eventlist?orgMemberId=${ORG_MEMBER_ID}&startDate=${todayNY}T00:00:00&endDate=${todayNY}T23:59:59`;
+        const resUrl=`https://api.courtreserve.com/api/v1/reservationreport/listactive?reservationsFromDate=${todayNY}&reservationsToDate=${todayNY}`;
+        const [eRaw,rRaw]=await Promise.all([ fetchJSON(evUrl), fetchJSON(resUrl) ]);
+        const eArr=pickArray(eRaw);
+        const rArr=pickArray(rRaw);
+        const baseDateLocal=new Date(nowSyncMs());
+
+        const events = eArr.map(x=>{
+          const start=parseTimeAny(x.StartDateTime||x.StartTime||x.Start, baseDateLocal);
+          const end=parseTimeAny(x.EndDateTime||x.EndTime||x.End, baseDateLocal);
+          return { source:'event', raw:x, name:x.EventName||x.Name||'Event', start, end };
+        }).filter(it=> it.start && it.end);
+
+        const reservations = rArr.map(x=>{
+          const start=parseTimeAny(x.StartTime||x.StartDateTime||x.Start, baseDateLocal);
+          const end=parseTimeAny(x.EndTime||x.EndDateTime||x.End, baseDateLocal);
+          return { source:'reservation', raw:x, name:(function(){
+            const players=Array.isArray(x.Players)?x.Players:[];
+            const pn=players.map(p=>{
+              const fn=(p.FirstName||'').trim(), ln=(p.LastName||'').trim();
+              return fn&&ln ? `${fn} ${(ln[0]||'')}.` : (fn + (ln ? (' ' + ln) : '')).trim();
+            }).filter(Boolean);
+            if(pn.length) return pn.join(', ');
+            const fields=['MemberDisplayName','OrganizerName','Organizer','MemberName','MemberFullName','OwnerName','BookedByName','BookerName','CreatedByName','ReservationOwnerName','PrimaryMemberName','CreatedBy','DisplayName','ReservationName','Title','Description','Notes','PlayersText','CreatedByDisplayName'];
+            for(const k of fields){ if(x[k] && String(x[k]).trim()) return String(x[k]).trim(); }
+            if(x.ReservationTypeName && x.ReservationTypeName.trim()) return x.ReservationTypeName.trim();
+            return 'Reserved';
+          })(), start, end };
+        }).filter(it=> it.start && it.end);
+
+        const reservationsForCourt = reservations.filter(it => matchesCourtStrict(it.raw, COURT_NO));
+        let eventsForCourt = events.filter(it => matchesCourtStrict(it.raw, COURT_NO));
+        if (eventsForCourt.length === 0) {
+          eventsForCourt = events.filter(it => matchesCourtAny(it.raw, COURT_NO) || extractCourtNumbersDeep(it.raw).length === 0);
+        }
+
+        const forCourt = reservationsForCourt.concat(eventsForCourt).sort((a,b)=> a.start - b.start);
+
+        const nowLocal=new Date(nowSyncMs());
+        let cur=null, nxt=null;
+        for(const item of forCourt){
+          if(!cur && nowLocal>=item.start && nowLocal<=item.end) cur=item;
+          if(!nxt && nowLocal<item.start) nxt=item;
+        }
+        nextEventTime = nxt ? nxt.start.getTime() : null;
+
+        const curEl=document.getElementById('cur-val');
+        const cdLabel=document.getElementById('cd-label');
+        const cdVal=document.getElementById('cd-val');
+        const nextEl=document.getElementById('next-val');
+
+        if(cur){
+          curEl.innerHTML = `${cur.name}<div class='meta'>${toNYTimeString(cur.start)} - ${toNYTimeString(cur.end)}</div>`;
+          cdLabel.textContent='Time Left';
+          startCountdown(cur.end.getTime());
+        }else{
+          curEl.textContent='No current event';
+          if(nxt){
+            cdLabel.textContent='Time Until';
+            startCountdown(nxt.start.getTime());
+          }else{
+            cdVal.textContent='--';
+          }
+        }
+
+        if(nxt){
+          nextEl.innerHTML = `${nxt.name}<div class='meta'>${toNYTimeString(nxt.start)} - ${toNYTimeString(nxt.end)}</div>`;
+        }else{
+          nextEl.textContent='No upcoming event';
+        }
+
+        fitAll();
+      }catch(err){
+        document.getElementById('cur-val').textContent='Error loading data';
+        document.getElementById('next-val').textContent='—';
+        const el = document.getElementById('err');
+        el.textContent = 'Load error: ' + (err && err.message ? err.message : String(err));
+        el.style.display = 'block';
+        fitAll();
+      }
+    }
+
+    function init(){
+      ['current-event','countdown','next-event','current-time'].forEach(id=>{
+        const sec=document.getElementById(id);
+        if(sec && !sec.querySelector('.compat-bg')){
+          const bg=document.createElement('div'); bg.className='compat-bg';
+          sec.insertBefore(bg, sec.firstChild);
+        }
+      });
+      tickClock();
+      refresh();
+      setInterval(refresh, 30000);
+      fitAll();
+    }
+    document.addEventListener('DOMContentLoaded', init);
+
+    /* ===== TB1-4G hardening ===== */
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) {
+        periodicSync();
+        setPulsePhase();
+        refresh();
+      }
+    });
+    setInterval(() => { setPulsePhase(); }, 5000);
+  </script>
+</body>
+</html>
